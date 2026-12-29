@@ -277,3 +277,39 @@ func TestPipeRoutesFilteredCacheKeys(t *testing.T) {
 		t.Error("Expected second PipeRoutesFilteredProtocol(proto2) call to hit cache")
 	}
 }
+
+func TestGetCacheKeyIsUnambiguous(t *testing.T) {
+	calls := [][]string{
+		{"RoutesProto", "Peer1"},
+		{"RoutesProto", "peer1"},
+		{"RoutesProtoCount", "peer1"},
+		{"PipeRoutesFilteredProtocol", "master4", "pipe_a", "b"},
+		{"PipeRoutesFilteredProtocol", "master4", "pipe", "a_b"},
+		{"PipeRoutesFilteredProtocol", "master4", `pipe"_"a`, "b"},
+		{"PipeRoutesFilteredProtocol", "master4", "pipe", `a"_"b`},
+		{"RoutesTable", ""},
+		{"RoutesTable"},
+	}
+	seen := map[string][]string{}
+	for _, call := range calls {
+		key := GetCacheKey(call[0], call[1:]...)
+		if other, ok := seen[key]; ok {
+			t.Errorf("%q and %q share the cache key %s", call, other, key)
+		}
+		seen[key] = call
+	}
+}
+
+func TestRoutesProtoCacheIsCaseSensitive(t *testing.T) {
+	cleanup := setupRunAndParseTest()
+	defer cleanup()
+	BirdVersion = 2
+
+	RoutesProto(true, "Peer1")
+	if _, fromCache := RoutesProto(true, "peer1"); fromCache {
+		t.Error("peer1 was served the cached routes of Peer1")
+	}
+	if _, fromCache := RoutesProto(true, "Peer1"); !fromCache {
+		t.Error("Expected the second query for Peer1 to hit the cache")
+	}
+}

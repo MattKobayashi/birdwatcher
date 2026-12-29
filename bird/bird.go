@@ -108,14 +108,14 @@ func fromCache(key string) (Parsed, bool) {
 
 // Determines the key in the cache, where the result of specific functions are stored.
 // Eliminates the need to know what command was executed by that function.
-func GetCacheKey(fname string, fargs ...interface{}) string {
+//
+// Different arguments must never share a key: BIRD symbols are case-sensitive
+// and may contain underscores, so arguments are quoted and keep their case.
+func GetCacheKey(fname string, fargs ...string) string {
 	key := strings.ToLower(fname)
 
 	for _, arg := range fargs {
-		switch arg.(type) {
-		case string:
-			key += "_" + strings.ToLower(arg.(string))
-		}
+		key += "_" + strconv.Quote(arg)
 	}
 
 	return key
