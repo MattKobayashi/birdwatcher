@@ -64,7 +64,7 @@ func (c *MemoryCache) Set(key string, val Parsed, ttl int) error {
 		return nil // do not cache
 	}
 	if ttl < 0 {
-		return errors.New("Negative TTL value for key" + key)
+		return errors.New("Negative TTL value for key: " + key)
 	}
 
 	c.Lock()

@@ -1,3 +1,19 @@
+Unreleased
+
+* The `max_keys` limit of the memory cache is now enforced. Looking up a
+  missing key used to bypass it, so the cache could grow without bounds.
+  If you relied on more than 60 cached results (the default), increase
+  `max_keys` in the `[cache]` section.
+
+* Fixed requests blocking forever after a panic while processing
+  the same birdc command.
+
+* Fixed /protocols/bgp failing when the cache is disabled, uses redis
+  or when there are no BGP protocols.
+
+* Redis: Expired and corrupt entries are treated as cache misses. IPv4 and
+  IPv6 instances can share a database.
+
 2.2.5
 
 * Fixes a problem where the cache can run out of memory.
