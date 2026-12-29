@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -107,8 +108,11 @@ func Test_RedisCacheRoutes(t *testing.T) {
 	t.Log("Retrieved routes:", len(routes))
 }
 
-func startFakeRedisServer(t *testing.T, payload string) (string, func()) {
+// startFakeRedisServer serves GET and SET from the given entries, so these tests
+// do not need a running redis server.
+func startFakeRedisServer(t *testing.T, entries map[string]string) (string, func()) {
 	t.Helper()
+	var mu sync.Mutex
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +161,19 @@ func startFakeRedisServer(t *testing.T, payload string) (string, func()) {
 					case "PING":
 						fmt.Fprint(c, "+PONG\r\n")
 					case "GET":
+						mu.Lock()
+						payload, ok := entries[args[1]]
+						mu.Unlock()
+						if !ok {
+							fmt.Fprint(c, "$-1\r\n")
+							continue
+						}
 						fmt.Fprintf(c, "$%d\r\n%s\r\n", len(payload), payload)
+					case "SET":
+						mu.Lock()
+						entries[args[1]] = args[2]
+						mu.Unlock()
+						fmt.Fprint(c, "+OK\r\n")
 					default:
 						fmt.Fprint(c, "+OK\r\n")
 					}
@@ -174,7 +190,9 @@ func startFakeRedisServer(t *testing.T, payload string) (string, func()) {
 
 func TestRedisCacheExpiredInbandTTL(t *testing.T) {
 	expired := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
-	addr, closeServer := startFakeRedisServer(t, fmt.Sprintf(`{"ttl":%q,"value":1}`, expired))
+	addr, closeServer := startFakeRedisServer(t, map[string]string{
+		"B4_expired-key": fmt.Sprintf(`{"ttl":%q,"value":1}`, expired),
+	})
 	defer closeServer()
 
 	c, err := NewRedisCache(CacheConfig{RedisServer: addr})
@@ -189,5 +207,54 @@ func TestRedisCacheExpiredInbandTTL(t *testing.T) {
 	}
 	if parsed != nil {
 		t.Errorf("Expected NilParse on expired in-band TTL, got %v", parsed)
+	}
+	if !strings.Contains(err.Error(), "TTL expired") {
+		t.Errorf("Expected a TTL error, got: %v", err)
+	}
+}
+
+func TestRedisCacheInvalidPayload(t *testing.T) {
+	addr, closeServer := startFakeRedisServer(t, map[string]string{
+		"B4_truncated": `{"value":1,"routes":[`,
+	})
+	defer closeServer()
+
+	c, err := NewRedisCache(CacheConfig{RedisServer: addr})
+	if err != nil {
+		t.Fatalf("Failed to connect to fake Redis server: %v", err)
+	}
+	defer c.client.Close()
+
+	if parsed, err := c.Get("truncated"); err == nil || parsed != nil {
+		t.Errorf("Expected an error for an invalid payload, got %v (error: %v)", parsed, err)
+	}
+}
+
+func TestRedisCacheSeparatesIPVersions(t *testing.T) {
+	addr, closeServer := startFakeRedisServer(t, map[string]string{})
+	defer closeServer()
+
+	oldIPVersion := IPVersion
+	defer func() { IPVersion = oldIPVersion }()
+
+	caches := map[string]*RedisCache{}
+	for _, version := range []string{"4", "6"} {
+		IPVersion = version
+		c, err := NewRedisCache(CacheConfig{RedisServer: addr})
+		if err != nil {
+			t.Fatalf("Failed to connect to fake Redis server: %v", err)
+		}
+		defer c.client.Close()
+		caches[version] = c
+	}
+
+	if err := caches["4"].Set("key", Parsed{"value": "ipv4"}, 5); err != nil {
+		t.Fatal(err)
+	}
+	if parsed, err := caches["6"].Get("key"); err == nil {
+		t.Errorf("IPv6 instance received the IPv4 entry: %v", parsed)
+	}
+	if parsed, err := caches["4"].Get("key"); err != nil || parsed["value"] != "ipv4" {
+		t.Errorf("Expected the IPv4 entry, got %v (error: %v)", parsed, err)
 	}
 }

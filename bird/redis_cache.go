@@ -29,8 +29,11 @@ func NewRedisCache(config CacheConfig) (*RedisCache, error) {
 		return nil, err
 	}
 
+	// The bird and bird6 instances may share a redis database, but the cache
+	// keys do not include the IP version.
 	cache := &RedisCache{
-		client: client,
+		client:    client,
+		keyPrefix: "B" + IPVersion + "_",
 	}
 
 	return cache, nil
@@ -40,14 +43,16 @@ func NewRedisCache(config CacheConfig) (*RedisCache, error) {
 // the redis cache.
 func (self *RedisCache) Get(key string) (Parsed, error) {
 	ctx := context.Background()
-	key = self.keyPrefix + key //"B" + IPVersion + "_" + key
+	key = self.keyPrefix + key
 	data, err := self.client.Get(ctx, key).Result()
 	if err != nil {
 		return NilParse, err
 	}
 
 	parsed := Parsed{}
-	err = json.Unmarshal([]byte(data), &parsed)
+	if err := json.Unmarshal([]byte(data), &parsed); err != nil {
+		return NilParse, fmt.Errorf("invalid cache entry for key: %s: %v", key, err)
+	}
 
 	ttl, err := parseCacheTTL(parsed["ttl"])
 	if err != nil {
@@ -69,7 +74,7 @@ func (self *RedisCache) Set(key string, parsed Parsed, ttl int) error {
 		return nil // do not cache
 
 	case ttl > 0:
-		key = self.keyPrefix + key //TODO "B" + IPVersion + "_" + key
+		key = self.keyPrefix + key
 		payload, err := json.Marshal(parsed)
 		if err != nil {
 			return err
