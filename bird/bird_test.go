@@ -277,3 +277,104 @@ func TestPipeRoutesFilteredCacheKeys(t *testing.T) {
 		t.Error("Expected second PipeRoutesFilteredProtocol(proto2) call to hit cache")
 	}
 }
+
+func TestGetCacheKeyIsUnambiguous(t *testing.T) {
+	calls := [][]string{
+		{"RoutesProto", "Peer1"},
+		{"RoutesProto", "peer1"},
+		{"RoutesProtoCount", "peer1"},
+		{"PipeRoutesFilteredProtocol", "master4", "pipe_a", "b"},
+		{"PipeRoutesFilteredProtocol", "master4", "pipe", "a_b"},
+		{"PipeRoutesFilteredProtocol", "master4", `pipe"_"a`, "b"},
+		{"PipeRoutesFilteredProtocol", "master4", "pipe", `a"_"b`},
+		{"RoutesTable", ""},
+		{"RoutesTable"},
+	}
+	seen := map[string][]string{}
+	for _, call := range calls {
+		key := GetCacheKey(call[0], call[1:]...)
+		if other, ok := seen[key]; ok {
+			t.Errorf("%q and %q share the cache key %s", call, other, key)
+		}
+		seen[key] = call
+	}
+}
+
+func TestRoutesProtoCacheIsCaseSensitive(t *testing.T) {
+	cleanup := setupRunAndParseTest()
+	defer cleanup()
+	BirdVersion = 2
+
+	RoutesProto(true, "Peer1")
+	if _, fromCache := RoutesProto(true, "peer1"); fromCache {
+		t.Error("peer1 was served the cached routes of Peer1")
+	}
+	if _, fromCache := RoutesProto(true, "Peer1"); !fromCache {
+		t.Error("Expected the second query for Peer1 to hit the cache")
+	}
+}
+
+func bgpTestProtocols() Parsed {
+	return Parsed{"protocols": Parsed{
+		"peer1": Parsed{"protocol": "peer1", "bird_protocol": "BGP"},
+		"pipe1": Parsed{"protocol": "pipe1", "bird_protocol": "Pipe"},
+	}}
+}
+
+func checkBgpTestProtocols(t *testing.T) {
+	t.Helper()
+	res, fromCache := ProtocolsBgp(true)
+	if !fromCache {
+		t.Error("Expected the protocols to be served from the cache")
+	}
+	protocols := asParsed(res["protocols"])
+	if len(protocols) != 1 || asParsed(protocols["peer1"])["protocol"] != "peer1" {
+		t.Errorf("Expected only the BGP protocol, got %v", protocols)
+	}
+}
+
+// The protocols have to be sufficient to answer the request, no matter
+// what else has been evicted from the cache.
+func TestProtocolsBgpAtCacheCapacity(t *testing.T) {
+	cleanup := setupRunAndParseTest()
+	defer cleanup()
+	cache = NewMemoryCache(1)
+
+	if err := cache.Set(GetCacheKey("Protocols"), bgpTestProtocols(), 5); err != nil {
+		t.Fatal(err)
+	}
+	checkBgpTestProtocols(t)
+}
+
+func TestProtocolsBgpFromRedis(t *testing.T) {
+	cleanup := setupRunAndParseTest()
+	defer cleanup()
+	addr, closeServer := startFakeRedisServer(t, map[string]string{})
+	defer closeServer()
+	c, err := NewRedisCache(CacheConfig{RedisServer: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.client.Close()
+	cache = c
+
+	if err := cache.Set(GetCacheKey("Protocols"), bgpTestProtocols(), 5); err != nil {
+		t.Fatal(err)
+	}
+	checkBgpTestProtocols(t)
+}
+
+// Neither a disabled cache nor a daemon without BGP sessions is an error.
+func TestProtocolsBgpWithoutCacheOrSessions(t *testing.T) {
+	cleanup := setupRunAndParseTest()
+	defer cleanup()
+	ClientConf.CacheTtl = 0
+
+	res, fromCache := ProtocolsBgp(true)
+	if fromCache {
+		t.Error("Expected a fresh result")
+	}
+	if protocols, ok := res["protocols"].(Parsed); !ok || len(protocols) != 0 {
+		t.Errorf("Expected an empty set of protocols, got %v", res["protocols"])
+	}
+}

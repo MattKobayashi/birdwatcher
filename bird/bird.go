@@ -108,14 +108,14 @@ func fromCache(key string) (Parsed, bool) {
 
 // Determines the key in the cache, where the result of specific functions are stored.
 // Eliminates the need to know what command was executed by that function.
-func GetCacheKey(fname string, fargs ...interface{}) string {
+//
+// Different arguments must never share a key: BIRD symbols are case-sensitive
+// and may contain underscores, so arguments are quoted and keep their case.
+func GetCacheKey(fname string, fargs ...string) string {
 	key := strings.ToLower(fname)
 
 	for _, arg := range fargs {
-		switch arg.(type) {
-		case string:
-			key += "_" + strings.ToLower(arg.(string))
-		}
+		key += "_" + strconv.Quote(arg)
 	}
 
 	return key
@@ -264,26 +264,20 @@ func ProtocolsShort(useCache bool) (Parsed, bool) {
 }
 
 func Protocols(useCache bool) (Parsed, bool) {
-	createMetaCache := func(p *Parsed) {
-		metaProtocol := Parsed{"protocols": Parsed{"bird_protocol": Parsed{}}}
-
-		for key, _ := range (*p)["protocols"].(Parsed) {
-			parsed := (*p)["protocols"].(Parsed)[key].(Parsed)
-			protocol := parsed["protocol"].(string)
-
-			birdProtocol := parsed["bird_protocol"].(string)
-			// Check if the structure for the current birdProtocol already exists inside the metaProtocol cache, if not create it (BGP|Pipe|etc)
-			if _, ok := metaProtocol["protocols"].(Parsed)["bird_protocol"].(Parsed)[birdProtocol]; !ok {
-				metaProtocol["protocols"].(Parsed)["bird_protocol"].(Parsed)[birdProtocol] = Parsed{}
-			}
-			metaProtocol["protocols"].(Parsed)["bird_protocol"].(Parsed)[birdProtocol].(Parsed)[protocol] = &parsed
-		}
-
-		toCache(GetCacheKey("metaProtocol"), metaProtocol)
-	}
-
-	res, from_cache := RunAndParse(useCache, GetCacheKey("Protocols"), "protocols all", parseProtocols, createMetaCache)
+	res, from_cache := RunAndParse(useCache, GetCacheKey("Protocols"), "protocols all", parseProtocols, nil)
 	return res, from_cache
+}
+
+// asParsed converts a nested value of a parsed result. Results from the redis
+// cache are decoded from JSON and contain plain maps instead of Parsed values.
+func asParsed(val interface{}) Parsed {
+	switch v := val.(type) {
+	case Parsed:
+		return v
+	case map[string]interface{}:
+		return Parsed(v)
+	}
+	return nil
 }
 
 func ProtocolsBgp(useCache bool) (Parsed, bool) {
@@ -292,13 +286,15 @@ func ProtocolsBgp(useCache bool) (Parsed, bool) {
 		return protocols, from_cache
 	}
 
-	protocolsMeta, _ := fromCache(GetCacheKey("metaProtocol"))
-	metaProtocol := protocolsMeta["protocols"].(Parsed)
-
+	// Select the BGP protocols from the result itself. A separately cached
+	// index could be evicted or expire independently of the protocols.
 	bgpProtocols := Parsed{}
 
-	for key, protocol := range metaProtocol["bird_protocol"].(Parsed)["BGP"].(Parsed) {
-		bgpProtocols[key] = *(protocol.(*Parsed))
+	for key, val := range asParsed(protocols["protocols"]) {
+		protocol := asParsed(val)
+		if protocol["bird_protocol"] == "BGP" {
+			bgpProtocols[key] = protocol
+		}
 	}
 
 	return Parsed{"protocols": bgpProtocols,
